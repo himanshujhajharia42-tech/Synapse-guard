@@ -35,6 +35,26 @@ app.use((req, res, next) => {
 });
 
 const hashKey = value => crypto.createHash("sha256").update(value).digest("hex");
+const deliverySecret = () => process.env.SESSION_SECRET || process.env.DISCORD_CLIENT_SECRET || "";
+function createDeliveryToken(payload) {
+  const secret=deliverySecret();
+  if(!secret) throw new Error("Delivery signing secret is not configured.");
+  const body=Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const signature=crypto.createHmac("sha256",secret).update(body).digest("base64url");
+  return body+"."+signature;
+}
+function verifyDeliveryToken(token) {
+  const secret=deliverySecret(),parts=clean(token).split(".");
+  if(!secret||parts.length!==2) return null;
+  const expected=crypto.createHmac("sha256",secret).update(parts[0]).digest();
+  let supplied;
+  try{supplied=Buffer.from(parts[1],"base64url");}catch{return null;}
+  if(expected.length!==supplied.length||!crypto.timingSafeEqual(expected,supplied)) return null;
+  try {
+    const payload=JSON.parse(Buffer.from(parts[0],"base64url").toString("utf8"));
+    return payload.exp>Date.now()/1000?payload:null;
+  } catch { return null; }
+}
 const newKey = () => "sg_live_" + crypto.randomBytes(32).toString("base64url");
 const clean = value => String(value || "").trim();
 let schemaReady;
@@ -654,6 +674,45 @@ app.post("/api/scripts/:id/build", ready, authenticate, async (req,res) => {
 app.delete("/api/scripts/:id", ready, authenticate, async (req, res) => {
   await pool.query("DELETE FROM scripts WHERE id=$1 AND project_id=$2", [req.params.id, req.project.id]);
   res.json({ ok: true });
+});
+
+
+/**
+ * Short-lived, signed download endpoint for authorized project scripts.
+ * This serves a normal downloadable Lua file; it does not execute code in a game
+ * or bypass a client application's security controls.
+ */
+app.get("/api/delivery/:token", ready, async (req,res) => {
+  const grant=verifyDeliveryToken(req.params.token);
+  if(!grant||!grant.projectId||!grant.scriptId||!grant.discordUserId)
+    return res.status(401).send("This download link is invalid or has expired.");
+  try {
+    const project=await pool.query("SELECT access_mode FROM projects WHERE id=$1",[grant.projectId]);
+    if(!project.rowCount)return res.status(404).send("Project not found.");
+    const blocked=await pool.query("SELECT 1 FROM blacklist WHERE project_id=$1 AND subject IN ($2,$3) LIMIT 1",[grant.projectId,grant.discordUserId,clean(grant.username)]);
+    if(blocked.rowCount)return res.status(403).send("This user is not authorized to download this script.");
+    if(project.rows[0].access_mode!=="public") {
+      if(!grant.licenseId)return res.status(403).send("A valid license is required.");
+      const license=await pool.query("SELECT status,expires_at FROM license_keys WHERE id=$1 AND project_id=$2",[grant.licenseId,grant.projectId]);
+      if(!license.rowCount||license.rows[0].status!=="active")return res.status(403).send("This license is no longer active.");
+      if(license.rows[0].expires_at&&new Date(license.rows[0].expires_at).getTime()<=Date.now()) {
+        await pool.query("UPDATE license_keys SET status='expired' WHERE id=$1",[grant.licenseId]);
+        return res.status(403).send("This license has expired.");
+      }
+    }
+    const found=await pool.query("SELECT title,content,version FROM scripts WHERE id=$1 AND project_id=$2",[grant.scriptId,grant.projectId]);
+    if(!found.rowCount)return res.status(404).send("Script not found.");
+    const script=found.rows[0];
+    const safeName=(clean(script.title).replace(/[^a-z0-9._-]+/gi,"_").replace(/^\\.+/,"").slice(0,70)||"script")+".lua";
+    await pool.query("INSERT INTO events(project_id,event_type) VALUES($1,'script_downloaded')",[grant.projectId]);
+    res.setHeader("Cache-Control","no-store, private");
+    res.setHeader("Content-Type","text/plain; charset=utf-8");
+    res.setHeader("Content-Disposition",'attachment; filename="'+safeName+'"');
+    res.send(script.content);
+  } catch(e) {
+    console.error("Script delivery failed:",e.message);
+    res.status(500).send("Could not deliver this script right now.");
+  }
 });
 
 app.get("*", (req, res) => res.sendFile(path.join(__dirname, "index.html")));
