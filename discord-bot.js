@@ -96,15 +96,6 @@ async function startDiscordBot(pool) {
       if(!p)return i.editReply({content:"No project connected here. Bot owner: run /connect-project first."});
       const pid=p.id;
       if(n==="project")return i.editReply({content:"Connected project: "+p.name+" | "+pid});
-      if(n==="get-script"){
-        const scriptId=clean(i.options.getString("script"));
-        const result=await pool.query("SELECT id,title,content,version FROM scripts WHERE project_id=$1 AND id::text=$2 LIMIT 1",[pid,scriptId]);
-        if(!result.rowCount)return i.editReply({content:"That script was not found in the connected project. Choose it again from the autocomplete list."});
-        const script=result.rows[0];
-        const safeName=(clean(script.title).replace(/[^a-z0-9._-]+/gi,"_").replace(/^\.+/,"").slice(0,70)||"script")+".lua";
-        await log(pid,"script_downloaded");
-        return i.editReply({content:"Here is **"+script.title.replace(/[*_~`|>]/g,"")+"** (version "+script.version+"). This private attachment contains the saved source file.",files:[{attachment:Buffer.from(script.content,"utf8"),name:safeName}]});
-      }
       if(n==="key-create"){
         const d=i.options.getString("duration"), key="LIC-"+crypto.randomBytes(12).toString("hex").toUpperCase();
         const r=await pool.query("INSERT INTO license_keys(project_id,license_key,duration,expires_at,hwid_reset_limit) VALUES($1,$2,$3,CASE WHEN $4::int IS NULL THEN NULL ELSE NOW()+($4::int*INTERVAL '1 day') END,1) RETURNING expires_at",[pid,key,d,DAYS[d]]);
