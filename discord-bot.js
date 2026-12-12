@@ -10,6 +10,7 @@ function commands() {
   return [
     new SlashCommandBuilder().setName("connect-project").setDescription("Connect a Synapse Guard project").addStringOption(o=>o.setName("setup_code").setDescription("Your Synapse Guard project API key").setRequired(true)),
     new SlashCommandBuilder().setName("project").setDescription("Show connected project"),
+    new SlashCommandBuilder().setName("get-script").setDescription("Privately download one of your project scripts").addStringOption(o=>o.setName("script").setDescription("Choose a saved project script").setRequired(true).setAutocomplete(true)),
     new SlashCommandBuilder().setName("key-create").setDescription("Create a license").addStringOption(o=>duration(o.setName("duration").setDescription("License duration").setRequired(true))),
     new SlashCommandBuilder().setName("key-list").setDescription("List latest licenses").addIntegerOption(o=>o.setName("limit").setDescription("Number of keys").setMinValue(1).setMaxValue(15)),
     new SlashCommandBuilder().setName("key-info").setDescription("Show license details").addStringOption(o=>o.setName("license_key").setDescription("License key").setRequired(true)),
@@ -39,11 +40,22 @@ async function startDiscordBot(pool) {
   const findProject=async i=>{const r=await pool.query("SELECT p.id,p.name FROM discord_integrations d JOIN projects p ON p.id=d.project_id WHERE d.owner_user_id=$1 AND (d.guild_id IS NULL OR d.guild_id=$2) LIMIT 1",[i.user.id,i.guildId||""]);return r.rows[0]||null;};
   const findKey=async(id,key)=>{const r=await pool.query("SELECT * FROM license_keys WHERE project_id=$1 AND license_key=$2",[id,clean(key).toUpperCase()]);return r.rows[0]||null;};
   bot.on("interactionCreate",async i=>{
+    if(i.isAutocomplete()){
+      if(i.commandName!=="get-script")return;
+      try{
+        if(i.user.id!==owner)return i.respond([]);
+        const project=await findProject(i);
+        if(!project)return i.respond([]);
+        const term=clean(i.options.getFocused()).slice(0,80);
+        const found=await pool.query("SELECT id,title FROM scripts WHERE project_id=$1 AND title ILIKE $2 ORDER BY updated_at DESC LIMIT 25",[project.id,"%"+term+"%"]);
+        return i.respond(found.rows.map(s=>({name:s.title.slice(0,100),value:String(s.id)})));
+      }catch(e){console.error("Get Script autocomplete failed:",e);return i.respond([]).catch(()=>{});}
+    }
     if(!i.isChatInputCommand())return;
     const n=i.commandName;
     try{
       await i.deferReply({ephemeral:true});
-      if(n==="help")return i.editReply({content:"Synapse Guard commands: /connect-project, /project, /key-create, /key-list, /key-info, /key-revoke, /key-activate, /key-reset-hwid, /key-extend, /whitelist-add, /whitelist-remove, /blacklist-add, /blacklist-remove, /stats. All management commands are owner-only and replies are private."});
+      if(n==="help")return i.editReply({content:"Synapse Guard commands: /connect-project, /project, /get-script, /key-create, /key-list, /key-info, /key-revoke, /key-activate, /key-reset-hwid, /key-extend, /whitelist-add, /whitelist-remove, /blacklist-add, /blacklist-remove, /stats. Management and script-download commands are owner-only; replies are private."});
       if(n==="connect-project"){
         if(i.user.id!==owner)return i.editReply({content:"Only the configured bot owner can connect a project."});
         const code=clean(i.options.getString("setup_code"));
@@ -60,6 +72,15 @@ async function startDiscordBot(pool) {
       if(!p)return i.editReply({content:"No project connected here. Bot owner: run /connect-project first."});
       const pid=p.id;
       if(n==="project")return i.editReply({content:"Connected project: "+p.name+" | "+pid});
+      if(n==="get-script"){
+        const scriptId=clean(i.options.getString("script"));
+        const result=await pool.query("SELECT id,title,content,version FROM scripts WHERE project_id=$1 AND id::text=$2 LIMIT 1",[pid,scriptId]);
+        if(!result.rowCount)return i.editReply({content:"That script was not found in the connected project. Choose it again from the autocomplete list."});
+        const script=result.rows[0];
+        const safeName=(clean(script.title).replace(/[^a-z0-9._-]+/gi,"_").replace(/^\.+/,"").slice(0,70)||"script")+".lua";
+        await log(pid,"script_downloaded");
+        return i.editReply({content:"Here is **"+script.title.replace(/[*_~`|>]/g,"")+"** (version "+script.version+"). This private attachment contains the saved source file.",files:[{attachment:Buffer.from(script.content,"utf8"),name:safeName}]});
+      }
       if(n==="key-create"){
         const d=i.options.getString("duration"), key="LIC-"+crypto.randomBytes(12).toString("hex").toUpperCase();
         const r=await pool.query("INSERT INTO license_keys(project_id,license_key,duration,expires_at,hwid_reset_limit) VALUES($1,$2,$3,CASE WHEN $4::int IS NULL THEN NULL ELSE NOW()+($4::int*INTERVAL '1 day') END,1) RETURNING expires_at",[pid,key,d,DAYS[d]]);
