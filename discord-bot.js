@@ -10,7 +10,7 @@ function commands() {
   return [
     new SlashCommandBuilder().setName("connect-project").setDescription("Connect a Synapse Guard project").addStringOption(o=>o.setName("setup_code").setDescription("Your Synapse Guard project API key").setRequired(true)),
     new SlashCommandBuilder().setName("project").setDescription("Show connected project"),
-    new SlashCommandBuilder().setName("get-script").setDescription("Privately download one of your project scripts").addStringOption(o=>o.setName("script").setDescription("Choose a saved project script").setRequired(true).setAutocomplete(true)),
+    new SlashCommandBuilder().setName("get-script").setDescription("Download an available project script").addStringOption(o=>o.setName("script").setDescription("Choose a saved project script").setRequired(true).setAutocomplete(true)).addStringOption(o=>o.setName("license_key").setDescription("Required only for key-protected projects").setRequired(false)),
     new SlashCommandBuilder().setName("key-create").setDescription("Create a license").addStringOption(o=>duration(o.setName("duration").setDescription("License duration").setRequired(true))),
     new SlashCommandBuilder().setName("key-list").setDescription("List latest licenses").addIntegerOption(o=>o.setName("limit").setDescription("Number of keys").setMinValue(1).setMaxValue(15)),
     new SlashCommandBuilder().setName("key-info").setDescription("Show license details").addStringOption(o=>o.setName("license_key").setDescription("License key").setRequired(true)),
@@ -38,13 +38,13 @@ async function startDiscordBot(pool) {
   const bot=new Client({intents:[GatewayIntentBits.Guilds]});
   const log=(id,type)=>pool.query("INSERT INTO events(project_id,event_type) VALUES($1,$2)",[id,type]);
   const findProject=async i=>{const r=await pool.query("SELECT p.id,p.name FROM discord_integrations d JOIN projects p ON p.id=d.project_id WHERE d.owner_user_id=$1 AND (d.guild_id IS NULL OR d.guild_id=$2) LIMIT 1",[i.user.id,i.guildId||""]);return r.rows[0]||null;};
+  const findGuildProject=async i=>{if(!i.guildId)return null;const r=await pool.query("SELECT p.id,p.name,p.access_mode FROM discord_integrations d JOIN projects p ON p.id=d.project_id WHERE d.guild_id=$1 LIMIT 1",[i.guildId]);return r.rows[0]||null;};
   const findKey=async(id,key)=>{const r=await pool.query("SELECT * FROM license_keys WHERE project_id=$1 AND license_key=$2",[id,clean(key).toUpperCase()]);return r.rows[0]||null;};
   bot.on("interactionCreate",async i=>{
     if(i.isAutocomplete()){
       if(i.commandName!=="get-script")return;
       try{
-        if(i.user.id!==owner)return i.respond([]);
-        const project=await findProject(i);
+        const project=await findGuildProject(i);
         if(!project)return i.respond([]);
         const term=clean(i.options.getFocused()).slice(0,80);
         const found=await pool.query("SELECT id,title FROM scripts WHERE project_id=$1 AND title ILIKE $2 ORDER BY updated_at DESC LIMIT 25",[project.id,"%"+term+"%"]);
@@ -55,7 +55,7 @@ async function startDiscordBot(pool) {
     const n=i.commandName;
     try{
       await i.deferReply({ephemeral:true});
-      if(n==="help")return i.editReply({content:"Synapse Guard commands: /connect-project, /project, /get-script, /key-create, /key-list, /key-info, /key-revoke, /key-activate, /key-reset-hwid, /key-extend, /whitelist-add, /whitelist-remove, /blacklist-add, /blacklist-remove, /stats. Management and script-download commands are owner-only; replies are private."});
+      if(n==="help")return i.editReply({content:"Synapse Guard commands: /connect-project, /project, /get-script, /key-create, /key-list, /key-info, /key-revoke, /key-activate, /key-reset-hwid, /key-extend, /whitelist-add, /whitelist-remove, /blacklist-add, /blacklist-remove, /stats. Project management commands are owner-only. Get Script is available in the Discord server connected to the project; protected projects require an active license key."});
       if(n==="connect-project"){
         if(i.user.id!==owner)return i.editReply({content:"Only the configured bot owner can connect a project."});
         const code=clean(i.options.getString("setup_code"));
@@ -66,6 +66,30 @@ async function startDiscordBot(pool) {
         await pool.query("INSERT INTO discord_integrations(project_id,owner_user_id,guild_id) VALUES($1,$2,$3) ON CONFLICT(project_id) DO UPDATE SET owner_user_id=EXCLUDED.owner_user_id,guild_id=EXCLUDED.guild_id,connected_at=NOW()",[pid,i.user.id,i.guildId||null]);
         await log(pid,"discord_project_connected");
         return i.editReply({content:"Connected project "+p.rows[0].name+" using its project API key."});
+      }
+      if(n==="get-script"){
+        const project=await findGuildProject(i);
+        if(!project)return i.editReply({content:"No project is connected to this Discord server. Ask the project owner to connect it with /connect-project."});
+        const scriptId=clean(i.options.getString("script"));
+        if(project.access_mode!=="public"){
+          const licenseKey=clean(i.options.getString("license_key")).toUpperCase();
+          if(licenseKey.length<12||licenseKey.length>100)return i.editReply({content:"This project is key-protected. Enter a valid license_key option."});
+          const license=await pool.query("SELECT id,status,expires_at FROM license_keys WHERE project_id=$1 AND license_key=$2 LIMIT 1",[project.id,licenseKey]);
+          if(!license.rowCount)return i.editReply({content:"License key not found for this project."});
+          if(license.rows[0].status!=="active")return i.editReply({content:"This license is not active."});
+          if(license.rows[0].expires_at&&new Date(license.rows[0].expires_at).getTime()<=Date.now()){
+            await pool.query("UPDATE license_keys SET status='expired' WHERE id=$1",[license.rows[0].id]);
+            return i.editReply({content:"This license has expired."});
+          }
+        }
+        const blocked=await pool.query("SELECT 1 FROM blacklist WHERE project_id=$1 AND subject IN ($2,$3) LIMIT 1",[project.id,i.user.id,clean(i.user.username)]);
+        if(blocked.rowCount)return i.editReply({content:"You are not authorized to download scripts from this project."});
+        const result=await pool.query("SELECT id,title,content,version FROM scripts WHERE project_id=$1 AND id::text=$2 LIMIT 1",[project.id,scriptId]);
+        if(!result.rowCount)return i.editReply({content:"That script was not found in this project. Choose it again from the autocomplete list."});
+        const script=result.rows[0];
+        const safeName=(clean(script.title).replace(/[^a-z0-9._-]+/gi,"_").replace(/^\\.+/,"").slice(0,70)||"script")+".lua";
+        await log(project.id,"script_downloaded");
+        return i.editReply({content:"Here is **"+script.title.replace(/[*_~`|>]/g,"")+"** (version "+script.version+"). "+(project.access_mode==="public"?"This project is public.":"Your active project license was validated.")+" The private attachment contains the saved source file.",files:[{attachment:Buffer.from(script.content,"utf8"),name:safeName}]});
       }
       if(i.user.id!==owner)return i.editReply({content:"You are not authorized to manage this project."});
       const p=await findProject(i);
