@@ -8,7 +8,7 @@ const os = require("os");
 const { spawn } = require("child_process");
 
 const app = express();
-const port = process.env.PORT || 3000;
+const port = process.env.SERVER_PORT || process.env.PORT || 3000;
 const APP_URL = (process.env.APP_URL || "https://synapse-guard-app.onrender.com").replace(/\/$/, "");
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
@@ -661,7 +661,7 @@ app.get("*", (req, res) => res.sendFile(path.join(__dirname, "index.html")));
 // Vercel invokes this Express app as a serverless function. Keep the persistent
 // Discord Gateway bot on a separate always-on worker, never inside a Function.
 if (process.env.VERCEL !== "1") {
-  app.listen(port, () => {
+  app.listen(port, "0.0.0.0", () => {
     console.log("Synapse Guard listening on", port);
     schemaReady = initDb();
     schemaReady.then(() => require("./discord-bot").startDiscordBot(pool))
