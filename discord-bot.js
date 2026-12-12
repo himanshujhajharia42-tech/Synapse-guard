@@ -71,6 +71,7 @@ async function startDiscordBot(pool) {
         const project=await findGuildProject(i);
         if(!project)return i.editReply({content:"No project is connected to this Discord server. Ask the project owner to connect it with /connect-project."});
         const scriptId=clean(i.options.getString("script"));
+        let licenseId=null;
         if(project.access_mode!=="public"){
           const licenseKey=clean(i.options.getString("license_key")).toUpperCase();
           if(licenseKey.length<12||licenseKey.length>100)return i.editReply({content:"This project is key-protected. Enter a valid license_key option."});
@@ -81,15 +82,20 @@ async function startDiscordBot(pool) {
             await pool.query("UPDATE license_keys SET status='expired' WHERE id=$1",[license.rows[0].id]);
             return i.editReply({content:"This license has expired."});
           }
+          licenseId=license.rows[0].id;
         }
         const blocked=await pool.query("SELECT 1 FROM blacklist WHERE project_id=$1 AND subject IN ($2,$3) LIMIT 1",[project.id,i.user.id,clean(i.user.username)]);
         if(blocked.rowCount)return i.editReply({content:"You are not authorized to download scripts from this project."});
-        const result=await pool.query("SELECT id,title,content,version FROM scripts WHERE project_id=$1 AND id::text=$2 LIMIT 1",[project.id,scriptId]);
+        const result=await pool.query("SELECT id,title,version FROM scripts WHERE project_id=$1 AND id::text=$2 LIMIT 1",[project.id,scriptId]);
         if(!result.rowCount)return i.editReply({content:"That script was not found in this project. Choose it again from the autocomplete list."});
         const script=result.rows[0];
-        const safeName=(clean(script.title).replace(/[^a-z0-9._-]+/gi,"_").replace(/^\\.+/,"").slice(0,70)||"script")+".lua";
-        await log(project.id,"script_downloaded");
-        return i.editReply({content:"Here is **"+script.title.replace(/[*_~`|>]/g,"")+"** (version "+script.version+"). "+(project.access_mode==="public"?"This project is public.":"Your active project license was validated.")+" The private attachment contains the saved source file.",files:[{attachment:Buffer.from(script.content,"utf8"),name:safeName}]});
+        const secret=process.env.SESSION_SECRET||process.env.DISCORD_CLIENT_SECRET||"";
+        if(!secret)return i.editReply({content:"Secure script delivery is not configured. Set SESSION_SECRET in the existing deployment environment."});
+        const body=Buffer.from(JSON.stringify({projectId:project.id,scriptId:scriptId,licenseId,discordUserId:i.user.id,username:i.user.username,exp:Math.floor(Date.now()/1000)+600})).toString("base64url");
+        const signature=crypto.createHmac("sha256",secret).update(body).digest("base64url");
+        const appUrl=(process.env.APP_URL||"https://synapse-guard-app.onrender.com").replace(/\\/$/,"");
+        const downloadUrl=appUrl+"/api/delivery/"+body+"."+signature;
+        return i.editReply({content:"Authorized download for **"+script.title.replace(/[*_~`|>]/g,"")+"** (version "+script.version+"). This link expires in 10 minutes and can be used only while the project and license remain active.\\n"+downloadUrl});
       }
       if(i.user.id!==owner)return i.editReply({content:"You are not authorized to manage this project."});
       const p=await findProject(i);
