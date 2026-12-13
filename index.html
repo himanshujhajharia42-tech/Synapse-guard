@@ -503,8 +503,11 @@ async function exportEncryptedBackup(){
     if(pin!==confirmPin)throw new Error("The PIN entries do not match.");
     if(!window.crypto?.subtle)throw new Error("Secure browser encryption is unavailable on this device.");
     toast.textContent="Collecting workspace records…";
-    const vaultList=await api("/api/vault"),vault=[];
-    for(const item of (vaultList.items||[])){const r=await api("/api/vault/"+item.id);vault.push(r.item)}
+    const vault=[];
+    if(["owner","admin","developer"].includes(dashboardData.project.role)){
+      const vaultList=await api("/api/vault");
+      for(const item of (vaultList.items||[])){const r=await api("/api/vault/"+item.id);vault.push(r.item)}
+    }
     const payload={format:"synapse-workspace-backup-v1",created_at:new Date().toISOString(),project:dashboardData.project,scripts:dashboardData.scripts||[],licenses:dashboardData.keys||[],whitelist:dashboardData.whitelist||[],blacklist:dashboardData.blacklist||[],vault};
     const salt=window.crypto.getRandomValues(new Uint8Array(16)),iv=window.crypto.getRandomValues(new Uint8Array(12));
     const material=await window.crypto.subtle.importKey("raw",new TextEncoder().encode(pin),"PBKDF2",false,["deriveKey"]);
