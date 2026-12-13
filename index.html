@@ -232,6 +232,17 @@ body{background:radial-gradient(ellipse at 48% -22%,#39205a 0,transparent 43%),r
 .tag{border-color:#3a5060;background:#10202a;color:var(--cyan)}
 .online i{box-shadow:0 0 12px var(--cyan)}
 @media(max-width:900px){.dashboard{padding-top:14px}.side{background:#100d1b;border-color:#3a2e4d}}
+
+.mobileDock{display:none}
+@media(max-width:900px){
+  .mobileDock{position:fixed;z-index:45;left:12px;right:12px;bottom:max(10px,env(safe-area-inset-bottom));display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;padding:7px;border:1px solid #3a2e4d;border-radius:15px;background:#100d1bf2;backdrop-filter:blur(18px);box-shadow:0 14px 45px #0009}
+  .dockItem{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-width:0;min-height:47px;border:1px solid transparent;border-radius:10px;background:transparent;color:#aaa1bf}
+  .dockItem span{font-size:17px;line-height:1.1;color:#a89bbf}
+  .dockItem small{font-size:9px;letter-spacing:.02em}
+  .dockItem.active{background:#262039;border-color:#4b3b64;color:#e8fbff}
+  .dockItem.active span{color:var(--cyan)}
+  .main{padding-bottom:86px}
+}
 </style>
 </head>
 <body><div class="wrap">
@@ -302,6 +313,13 @@ body{background:radial-gradient(ellipse at 48% -22%,#39205a 0,transparent 43%),r
       </div>
     </div>
   </aside>
+  <nav class="mobileDock" aria-label="Workspace shortcuts">
+    <button class="dockItem" data-page="overview"><span>◈</span><small>Home</small></button>
+    <button class="dockItem" data-page="scripts"><span>⌘</span><small>Scripts</small></button>
+    <button class="dockItem" data-page="projects"><span>▣</span><small>Projects</small></button>
+    <button class="dockItem" data-page="keys"><span>⌑</span><small>Access</small></button>
+    <button class="dockItem" type="button" onclick="toggleMenu(true)"><span>☰</span><small>More</small></button>
+  </nav>
   <main class="main">
     <div class="dashTopbar"><button class="hamburger" id="menuToggle" aria-label="Open navigation" onclick="toggleMenu()"><span></span><span></span><span></span></button><span class="sys">SYNAPSE GUARD / <b style="color:#d8f5f5">CONTROL CENTER</b></span><span class="accountBadge" id="accountBadge"></span><span class="online"><i></i> SYSTEM ONLINE</span></div>
     <div class="headrow"><div><div class="eyebrow" id="pageEyebrow">WORKSPACE OVERVIEW</div><h2 id="pageTitle">Overview</h2></div><span class="tag" id="projectTag">PROJECT KEY AUTH</span></div>
