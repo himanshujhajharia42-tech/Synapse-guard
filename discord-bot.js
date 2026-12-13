@@ -93,7 +93,7 @@ async function startDiscordBot(pool) {
         if(!secret)return i.editReply({content:"Secure script delivery is not configured. Set SESSION_SECRET in the existing deployment environment."});
         const body=Buffer.from(JSON.stringify({projectId:project.id,scriptId:scriptId,licenseId,discordUserId:i.user.id,username:i.user.username,exp:Math.floor(Date.now()/1000)+600})).toString("base64url");
         const signature=crypto.createHmac("sha256",secret).update(body).digest("base64url");
-        const appUrl=(process.env.APP_URL||"https://synapse-guard-app.onrender.com").replace(/\/$/,"");
+        const appUrl=(process.env.APP_URL||"https://synapse-auth.apps.bot-hosting.cloud").replace(/\/$/,"");
         const downloadUrl=appUrl+"/api/delivery/"+body+"."+signature;
         return i.editReply({content:"Authorized download for **"+script.title.replace(/[*_~`|>]/g,"")+"** (version "+script.version+"). This link expires in 10 minutes and can be used only while the project and license remain active.\\n"+downloadUrl});
       }
