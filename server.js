@@ -190,8 +190,8 @@ function requireScope(scope) {
   };
 }
 function vaultCipherKey() {
-  const secret=clean(process.env.SESSION_SECRET);
-  if(!secret) throw new Error("SESSION_SECRET is required for encrypted vault storage.");
+  const secret=clean(process.env.SESSION_SECRET||process.env.DISCORD_CLIENT_SECRET);
+  if(!secret) throw new Error("A session signing secret is required for encrypted vault storage.");
   return crypto.createHash("sha256").update("synapse-vault-v1:"+secret).digest();
 }
 function encryptVault(value) {
@@ -256,8 +256,9 @@ async function authenticate(req, res, next) {
     if(req.projectTokenId){
       const path=req.path||"",method=req.method;
       let required="read";
-      if(path.startsWith("/api/scripts")) required="scripts";
+      if(path.startsWith("/api/scripts")||path.startsWith("/api/vault")) required="scripts";
       else if(path.startsWith("/api/keys")) required="licenses";
+      else if(path.startsWith("/api/team")) required="settings";
       else if(path.startsWith("/api/whitelist")||path.startsWith("/api/blacklist")) required="access";
       else if(path.startsWith("/api/project")) required="settings";
       const scopes=req.projectTokenScopes||[];
@@ -415,6 +416,7 @@ app.get("/api/me", ready, authenticate, async (req,res) => {
 
 // Workspace team, scoped API tokens, encrypted source vault and account preferences.
 app.get("/api/team",ready,authenticate,async(req,res)=>{
+  if(req.projectTokenId || !["owner","admin"].includes(req.project.role)) return res.status(403).json({error:"Only workspace owners and admins can view team membership."});
   const r=await pool.query(`SELECT tm.id,tm.discord_id,tm.role,tm.created_at,da.username,da.global_name,da.avatar
     FROM project_team_members tm LEFT JOIN discord_accounts da ON da.discord_id=tm.discord_id
     WHERE tm.project_id=$1 ORDER BY tm.created_at ASC`,[req.project.id]);
