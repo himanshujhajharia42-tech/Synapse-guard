@@ -244,6 +244,7 @@ body{background:radial-gradient(ellipse at 48% -22%,#39205a 0,transparent 43%),r
   .main{padding-bottom:86px}
 }
 
+.guideSteps{padding-left:22px;margin:18px 0}.guideSteps li{padding:0 0 14px 7px;color:var(--text)}.guideSteps li::marker{color:var(--cyan);font-weight:900}.guideSteps p{margin:4px 0 0}
 .projectSwitchWrap{padding:11px 8px 13px;margin:0 0 7px;border-bottom:1px solid #302744}
 .projectSwitchWrap label{display:block;margin:0 0 7px;color:#81759d;font-size:8px;font-weight:800;letter-spacing:.16em}
 .projectSwitch{width:100%;min-width:0;padding:9px 10px;border:1px solid #3a2e4d;border-radius:9px;background:#0d0a16;color:#e9e2f7;font-size:10px;outline:none}
@@ -303,18 +304,22 @@ body{background:radial-gradient(ellipse at 48% -22%,#39205a 0,transparent 43%),r
     <div class="navArea">
       <div class="studioNav">
         <div class="sideTitle">WORKSPACE</div>
-        <button class="nav active" data-page="overview"><span class="navIcon">◈</span><span>Dashboard</span></button>
+        <button class="nav active" data-page="overview"><span class="navIcon">◈</span><span>Overview</span></button>
         <button class="nav" data-page="scripts"><span class="navIcon">⌘</span><span>Scripts</span></button>
+        <button class="nav" data-page="scripts"><span class="navIcon">⬡</span><span>Obfuscator</span></button>
         <button class="nav" data-page="projects"><span class="navIcon">▣</span><span>Projects</span></button>
         <button class="nav" data-page="analytics"><span class="navIcon">▥</span><span>Activity</span></button>
         <div class="sideTitle">ACCESS CONTROL</div>
-        <button class="nav" data-page="keys"><span class="navIcon">⌑</span><span>Key System</span></button>
+        <button class="nav" data-page="keys"><span class="navIcon">⌑</span><span>My Keys</span></button>
         <button class="nav" data-page="whitelist"><span class="navIcon">✓</span><span>Whitelist</span></button>
         <button class="nav" data-page="blacklist"><span class="navIcon">⊘</span><span>Blacklist</span></button>
         <div class="sideTitle">CONNECT</div>
-        <button class="nav" data-page="discord"><span class="navIcon">◎</span><span>Discord Bot</span></button>
+        <button class="nav" data-page="discord"><span class="navIcon">◎</span><span>Bot Setup</span></button>
+        <button class="nav" data-page="settings"><span class="navIcon">⌘</span><span>API Tokens</span></button>
+        <button class="nav" data-page="guide"><span class="navIcon">ⓘ</span><span>Documentation</span></button>
         <div class="sideTitle">ACCOUNT</div>
         <button class="nav" data-page="settings"><span class="navIcon">◉</span><span>Profile & Settings</span></button>
+        <button class="nav" data-page="changelog"><span class="navIcon">◷</span><span>Changelog</span></button>
         <button class="nav" data-page="upgrade"><span class="navIcon">✧</span><span>Plans</span></button>
         <button class="nav" data-page="billing"><span class="navIcon">▤</span><span>Billing</span></button>
         <button class="nav" data-page="community"><span class="navIcon">♧</span><span>Community</span></button>
@@ -424,6 +429,14 @@ function renderPage(){
   if(currentPage==="community"){
     pageHead("Community","MANAGE / COMMUNITY");
     html='<div class="communityHero"><div class="communityMark">◎</div><div class="eyebrow">SYNAPSE COMMUNITY</div><h3>Build. Share. Improve.</h3><p>Join the community for announcements, product updates, support and conversations with other members.</p><a class="primary" href="https://discord.gg/synapsehub" target="_blank" rel="noopener noreferrer" style="display:inline-flex;text-decoration:none">JOIN THE DISCORD COMMUNITY ↗</a></div><div class="split"><div class="panel"><h3>Announcements</h3><p class="muted">Keep an eye on the community for new features, maintenance notices and release updates.</p></div><div class="panel"><h3>Support</h3><p class="muted">For help with your workspace, share the issue and relevant error message in the appropriate support channel. Never post API keys or bot tokens.</p></div></div>';
+  }
+  if(currentPage==="guide"){
+    pageHead("Documentation","CONNECT / GETTING STARTED");
+    html='<div class="panel"><div class="eyebrow">QUICK START</div><h3>Set up your workspace</h3><ol class="guideSteps"><li><b>Create a project</b><p class="muted">Open Projects, choose a name and select the runtime that matches your own application.</p></li><li><b>Add your source files</b><p class="muted">Use Scripts to create or upload Lua/Luau files. Saved edits are versioned.</p></li><li><b>Build a protected release</b><p class="muted">For supported standalone Lua projects, select a script and use the available Prometheus build option. Roblox Luau builds are currently disabled.</p></li><li><b>Configure access</b><p class="muted">Create license keys, set expiry and HWID reset limits, and manage allowlist or blacklist entries.</p></li><li><b>Connect Discord</b><p class="muted">Use Bot Setup to check whether your bot is in your server. You need server-management permission to invite it.</p></li></ol></div><div class="split"><div class="panel"><h3>API authentication</h3><p class="muted">Use the project key only from trusted server-side code.</p><div class="apiCode">Authorization: Bearer YOUR_PROJECT_API_KEY</div></div><div class="panel"><h3>Keep credentials private</h3><p class="muted">Never publish API keys, bot tokens, session secrets or database URLs in client-side scripts, screenshots or public repositories.</p></div></div>';
+  }
+  if(currentPage==="changelog"){
+    pageHead("Changelog","ACCOUNT / PRODUCT UPDATES");
+    html='<div class="panel"><div class="eyebrow">CURRENT RELEASE</div><h3>Synapse workspace refresh</h3><p class="muted">Dashboard navigation is now grouped into Workspace, Access Control, Connect and Account. The existing sign-in methods, project records and license data remain in place.</p><div class="metaLine"><span>Dashboard structure</span><b>Updated</b></div><div class="metaLine"><span>Mobile navigation</span><b>Available</b></div><div class="metaLine"><span>Existing project tools</span><b>Preserved</b></div></div><div class="panel"><h3>Coming in later updates</h3><p class="muted">Team roles, scoped API tokens, source-vault encryption and expanded account preferences need dedicated backend support and security checks before they can be enabled.</p></div>';
   }
   if(currentPage==="settings"){
     pageHead("Settings","CONFIGURATION / PROJECT");
