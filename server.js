@@ -219,12 +219,15 @@ async function authenticate(req, res, next) {
     const session=readSession(req);
     if(!session) return res.status(401).json({error:"Sign in with Discord or your project API key."});
     try {
-      const owned=await pool.query(`SELECT p.id,p.name,p.created_at,p.access_count,p.access_mode,p.hwid_lock,p.runtime_type,
+      const owned=await pool.query(`SELECT p.id,p.name,p.created_at,p.access_count,p.access_mode,p.hwid_lock,p.runtime_type,p.owner_discord_id,
         CASE WHEN p.owner_discord_id=$2 THEN 'owner' ELSE tm.role END AS member_role
         FROM projects p LEFT JOIN project_team_members tm ON tm.project_id=p.id AND tm.discord_id=$2
         WHERE p.id=$1 AND (p.owner_discord_id=$2 OR tm.discord_id=$2)`,[session.projectId,session.discordId]);
       if(!owned.rowCount) return res.status(401).json({error:"This Discord account has no access to the selected workspace."});
-      req.project=owned.rows[0]; req.project.role=owned.rows[0].member_role; req.actorDiscordId=session.discordId; return next();
+      req.project=owned.rows[0]; req.project.role=owned.rows[0].member_role; req.actorDiscordId=session.discordId;
+      if(req.project.role==="viewer" && req.method!=="GET") return res.status(403).json({error:"Viewer role is read-only."});
+      if(req.project.role==="developer" && req.method!=="GET" && !req.path.startsWith("/api/scripts") && !req.path.startsWith("/api/vault")) return res.status(403).json({error:"Developer role cannot change access or workspace settings."});
+      return next();
     } catch(e) { console.error(e); return res.status(500).json({error:"Could not verify Discord session."}); }
   }
   if (raw.length > 160) return res.status(401).json({ error: "Enter a valid project API key." });
@@ -250,6 +253,18 @@ async function authenticate(req, res, next) {
     attempts.delete(ip); req.project = result.rows[0]; req.project.role="owner"; req.actorDiscordId="api-key";
     await pool.query("UPDATE projects SET access_count=access_count+1 WHERE id=$1", [req.project.id]);
     await pool.query("INSERT INTO events(project_id,event_type) VALUES($1,'dashboard_access')", [req.project.id]);
+    if(req.projectTokenId){
+      const path=req.path||"",method=req.method;
+      let required="read";
+      if(path.startsWith("/api/scripts")) required="scripts";
+      else if(path.startsWith("/api/keys")) required="licenses";
+      else if(path.startsWith("/api/whitelist")||path.startsWith("/api/blacklist")) required="access";
+      else if(path.startsWith("/api/project")) required="settings";
+      const scopes=req.projectTokenScopes||[];
+      if(method!=="GET" || (!scopes.includes(required) && !scopes.includes("all"))) {
+        if(!(method==="GET"&&scopes.includes(required))&&!scopes.includes("all")) return res.status(403).json({error:"This API token does not have the required scope: "+required});
+      }
+    }
     next();
   } catch (e) { console.error(e); res.status(500).json({ error: "Could not verify project key." }); }
 }
@@ -371,13 +386,19 @@ app.post("/api/projects", ready, async (req, res) => {
 app.get("/api/projects/mine", ready, async (req,res) => {
   const session=readSession(req);
   if(!session)return res.status(401).json({error:"Discord sign-in is required."});
-  const r=await pool.query("SELECT id,name,created_at,access_mode,hwid_lock,runtime_type FROM projects WHERE owner_discord_id=$1 ORDER BY created_at DESC",[session.discordId]);
+  const r=await pool.query(`SELECT p.id,p.name,p.created_at,p.access_mode,p.hwid_lock,p.runtime_type,'owner' AS role
+    FROM projects p WHERE p.owner_discord_id=$1
+    UNION ALL
+    SELECT p.id,p.name,p.created_at,p.access_mode,p.hwid_lock,p.runtime_type,tm.role
+    FROM project_team_members tm JOIN projects p ON p.id=tm.project_id WHERE tm.discord_id=$1
+    ORDER BY created_at DESC`,[session.discordId]);
   res.json({projects:r.rows});
 });
 app.post("/api/projects/:id/select", ready, async (req,res) => {
   const session=readSession(req);
   if(!session)return res.status(401).json({error:"Discord sign-in is required."});
-  const r=await pool.query("SELECT id,name FROM projects WHERE id=$1 AND owner_discord_id=$2",[req.params.id,session.discordId]);
+  const r=await pool.query(`SELECT p.id,p.name FROM projects p LEFT JOIN project_team_members tm ON tm.project_id=p.id AND tm.discord_id=$2
+    WHERE p.id=$1 AND (p.owner_discord_id=$2 OR tm.discord_id=$2)`,[req.params.id,session.discordId]);
   if(!r.rowCount)return res.status(404).json({error:"Project not found."});
   const cookie=signSession({discordId:session.discordId,projectId:r.rows[0].id,exp:Math.floor(Date.now()/1000)+604800});
   res.cookie("sg_session",cookie,{httpOnly:true,secure:true,sameSite:"lax",path:"/",maxAge:604800000});
