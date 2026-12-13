@@ -17,19 +17,23 @@ const pool = new Pool({
 });
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use(express.json({ limit: "12mb" }));
-// Keep OAuth state and session cookies on one canonical host. Vercel aliases
-// are different cookie domains, so normalize requests before any auth route.
+// Trust the hosting proxy and normalize every alias to one canonical host.
+// OAuth must begin and end on the same hostname so the browser keeps its session.
+app.set("trust proxy", 1);
 app.use((req, res, next) => {
-  if (process.env.VERCEL === "1") {
-    try {
-      const canonical = new URL(APP_URL);
-      if (req.headers.host && req.headers.host.toLowerCase() !== canonical.host.toLowerCase()) {
-        return res.redirect(308, APP_URL + req.originalUrl);
-      }
-    } catch (error) {
-      console.error("Invalid APP_URL configuration.");
-      return res.status(500).send("Application URL is not configured correctly.");
+  try {
+    const canonical = new URL(APP_URL);
+    if (canonical.protocol !== "https:") {
+      return res.status(500).send("APP_URL must use HTTPS.");
     }
+    const requestHost = clean(req.headers["x-forwarded-host"] || req.headers.host)
+      .split(",")[0].trim().toLowerCase();
+    if (requestHost && requestHost !== canonical.host.toLowerCase()) {
+      return res.redirect(308, APP_URL + req.originalUrl);
+    }
+  } catch (error) {
+    console.error("Invalid APP_URL configuration.");
+    return res.status(500).send("Application URL is not configured correctly.");
   }
   next();
 });
@@ -201,26 +205,44 @@ function readSession(req) {
   if(!item) return null;
   const parts=item.slice(11).split("."),secret=process.env.SESSION_SECRET||process.env.DISCORD_CLIENT_SECRET||"";
   if(parts.length!==2||!secret) return null;
-  const expected=crypto.createHmac("sha256",secret).update(parts[0]).digest(), supplied=Buffer.from(parts[1],"base64url");
+  const expected=crypto.createHmac("sha256",secret).update(parts[0]).digest();
+  let supplied;
+  try{supplied=Buffer.from(parts[1],"base64url");}catch{return null;}
   if(expected.length!==supplied.length||!crypto.timingSafeEqual(expected,supplied)) return null;
   try{const data=JSON.parse(Buffer.from(parts[0],"base64url").toString("utf8"));return data.exp>Date.now()/1000?data:null;}catch{return null;}
 }
+function createOAuthState() {
+  const secret=process.env.SESSION_SECRET||process.env.DISCORD_CLIENT_SECRET||"";
+  if(!secret) throw new Error("OAuth signing secret is not configured.");
+  const body=Buffer.from(JSON.stringify({nonce:crypto.randomBytes(24).toString("base64url"),iat:Math.floor(Date.now()/1000)})).toString("base64url");
+  return body+"."+crypto.createHmac("sha256",secret).update(body).digest("base64url");
+}
+function verifyOAuthState(state) {
+  const secret=process.env.SESSION_SECRET||process.env.DISCORD_CLIENT_SECRET||"",parts=clean(state).split(".");
+  if(!secret||parts.length!==2)return false;
+  const expected=crypto.createHmac("sha256",secret).update(parts[0]).digest();
+  let supplied;
+  try{supplied=Buffer.from(parts[1],"base64url");}catch{return false;}
+  if(expected.length!==supplied.length||!crypto.timingSafeEqual(expected,supplied))return false;
+  try{
+    const payload=JSON.parse(Buffer.from(parts[0],"base64url").toString("utf8"));
+    const age=Math.floor(Date.now()/1000)-payload.iat;
+    return typeof payload.nonce==="string"&&age>=0&&age<=600;
+  }catch{return false;}
+}
 app.get("/auth/discord",(req,res)=>{
   const clientId=clean(process.env.DISCORD_CLIENT_ID),secret=clean(process.env.DISCORD_CLIENT_SECRET);
-  if(!clientId||!secret)return res.status(503).send("Discord login is not configured. Add the Discord OAuth client ID and secret in Render.");
-  const state=crypto.randomBytes(24).toString("base64url");
-  res.cookie("sg_oauth_state",state,{httpOnly:true,secure:true,sameSite:"lax",path:"/",maxAge:600000});
+  if(!clientId||!secret)return res.status(503).send("Discord login is not configured. Add the Discord OAuth client ID and secret in the deployment environment.");
+  const state=createOAuthState();
   const url=new URL("https://discord.com/oauth2/authorize");
   url.searchParams.set("client_id",clientId);url.searchParams.set("response_type","code");
   url.searchParams.set("redirect_uri",APP_URL+"/auth/discord/callback");url.searchParams.set("scope","identify email");url.searchParams.set("state",state);
+  res.setHeader("Cache-Control","no-store");
   res.redirect(url.toString());
 });
 app.get("/auth/discord/callback",async(req,res)=>{
   const state=clean(req.query.state),code=clean(req.query.code);
-  const stateCookie=clean(req.headers.cookie).split(";").map(x=>x.trim()).find(x=>x.startsWith("sg_oauth_state="));
-  const savedState=stateCookie?decodeURIComponent(stateCookie.slice("sg_oauth_state=".length)):"";
-  res.clearCookie("sg_oauth_state",{httpOnly:true,secure:true,sameSite:"lax",path:"/"});
-  if(!state||!savedState||state!==savedState||!code)return res.status(400).send("Discord sign-in could not be verified. Please return to Synapse Guard and try again.");
+  if(!verifyOAuthState(state)||!code)return res.status(400).send("Discord sign-in could not be verified or has expired. Please return to Synapse Guard and try again.");
   try{
     if (!schemaReady) schemaReady = initDb();
     await schemaReady;
@@ -302,6 +324,8 @@ app.post("/api/projects/:id/select", ready, async (req,res) => {
 });
 app.post("/api/auth", ready, authenticate, (req, res) => res.json({ project: req.project }));
 app.get("/api/me", ready, authenticate, async (req,res) => {
+  res.setHeader("Cache-Control","no-store, private");
+  res.setHeader("Vary","Cookie, Authorization");
   const session=readSession(req);
   if(!session)return res.json({project:req.project,account:null});
   const r=await pool.query("SELECT discord_id,email,username,global_name,avatar,banner FROM discord_accounts WHERE discord_id=$1",[session.discordId]);
