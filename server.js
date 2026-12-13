@@ -9,7 +9,7 @@ const { spawn } = require("child_process");
 
 const app = express();
 const port = process.env.SERVER_PORT || process.env.PORT || 3000;
-const APP_URL = (process.env.APP_URL || "https://synapse-guard-app.onrender.com").replace(/\/$/, "");
+const APP_URL = (process.env.APP_URL || "https://synapse-auth.apps.bot-hosting.cloud").replace(/\/$/, "");
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: process.env.DATABASE_URL && !process.env.DATABASE_URL.includes("localhost")
