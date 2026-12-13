@@ -126,6 +126,9 @@ async function initDb() {
     ALTER TABLE projects ADD COLUMN IF NOT EXISTS hwid_lock BOOLEAN NOT NULL DEFAULT TRUE;
     ALTER TABLE projects ADD COLUMN IF NOT EXISTS runtime_type TEXT NOT NULL DEFAULT 'standalone_lua';
     ALTER TABLE scripts ADD COLUMN IF NOT EXISTS protection_engine TEXT NOT NULL DEFAULT 'prometheus';
+    ALTER TABLE scripts ADD COLUMN IF NOT EXISTS obfuscation_level TEXT NOT NULL DEFAULT 'Medium';
+    ALTER TABLE scripts ADD COLUMN IF NOT EXISTS script_access_mode TEXT NOT NULL DEFAULT 'key';
+    ALTER TABLE scripts ADD COLUMN IF NOT EXISTS fast_loading BOOLEAN NOT NULL DEFAULT FALSE;
     UPDATE scripts SET protection_engine='prometheus' WHERE protection_engine <> 'prometheus';
     CREATE TABLE IF NOT EXISTS script_versions (
       id BIGSERIAL PRIMARY KEY,
@@ -519,7 +522,7 @@ app.get("/api/dashboard", ready, authenticate, async (req, res) => {
       pool.query("SELECT id,license_key,status,duration,expires_at,(hwid_hash IS NOT NULL) AS hwid_bound,hwid_reset_count,hwid_reset_limit,bound_at,created_at FROM license_keys WHERE project_id=$1 ORDER BY created_at DESC LIMIT 200", [id]),
       pool.query("SELECT id,subject,reason,created_at FROM blacklist WHERE project_id=$1 ORDER BY created_at DESC LIMIT 200", [id]),
       pool.query("SELECT event_type,COUNT(*)::int AS total FROM events WHERE project_id=$1 GROUP BY event_type", [id]),
-      pool.query("SELECT id,title,content,version,protection_engine,created_at,updated_at FROM scripts WHERE project_id=$1 ORDER BY updated_at DESC LIMIT 100", [id]),
+      pool.query("SELECT id,title,content,version,protection_engine,obfuscation_level,script_access_mode,fast_loading,created_at,updated_at FROM scripts WHERE project_id=$1 ORDER BY updated_at DESC LIMIT 100", [id]),
       pool.query("SELECT COUNT(*)::int AS total FROM events WHERE project_id=$1 AND event_type='license_validated'", [id]),
       pool.query("SELECT to_char(days.day,'YYYY-MM-DD') AS day,COUNT(e.id)::int AS total FROM generate_series(CURRENT_DATE - INTERVAL '6 days',CURRENT_DATE,INTERVAL '1 day') AS days(day) LEFT JOIN events e ON e.project_id=$1 AND e.event_type='license_validated' AND e.created_at>=days.day AND e.created_at<days.day+INTERVAL '1 day' GROUP BY days.day ORDER BY days.day", [id])
     ]);
@@ -732,6 +735,7 @@ app.delete("/api/blacklist/:id", ready, authenticate, async (req, res) => {
 
 app.post("/api/scripts", ready, authenticate, async (req, res) => {
   const title = clean(req.body.title), content = String(req.body.content || "");
+  const level=["Weak","Medium","Strong"].includes(req.body.preset)?req.body.preset:"Medium", accessMode=req.body.accessMode==="keyless"?"keyless":"key", fastLoading=req.body.fastLoading===true;
   if (!title || title.length > 80) return res.status(400).json({ error: "Script name must be 1–80 characters." });
   if (content.length > 500000) return res.status(413).json({ error: "Script is too large (500 KB maximum)." });
   const client=await pool.connect();
@@ -740,7 +744,7 @@ app.post("/api/scripts", ready, authenticate, async (req, res) => {
     await client.query("SELECT pg_advisory_xact_lock(hashtext($1))",[req.project.id]);
     const count=await client.query("SELECT COUNT(*)::int AS total FROM scripts WHERE project_id=$1",[req.project.id]);
     if(count.rows[0].total>=3){await client.query("ROLLBACK");return res.status(403).json({error:"Free plan limit reached: each project can contain up to 3 scripts."});}
-    const r=await client.query("INSERT INTO scripts(project_id,title,content) VALUES($1,$2,$3) RETURNING id,title,content,version,created_at,updated_at",[req.project.id,title,content]);
+    const r=await client.query("0",[req.project.id,title,content,level,accessMode,fastLoading]);
     await client.query("INSERT INTO script_versions(script_id,version,title,content) VALUES($1,$2,$3,$4)",[r.rows[0].id,r.rows[0].version,r.rows[0].title,r.rows[0].content]);
     await client.query("INSERT INTO events(project_id,event_type) VALUES($1,'script_created')",[req.project.id]);
     await client.query("COMMIT");
@@ -751,13 +755,14 @@ app.post("/api/scripts", ready, authenticate, async (req, res) => {
 
 app.patch("/api/scripts/:id", ready, authenticate, async (req, res) => {
   const title = clean(req.body.title), content = String(req.body.content || "");
+  const level=["Weak","Medium","Strong"].includes(req.body.preset)?req.body.preset:null, accessMode=req.body.accessMode==="keyless"?"key":"key", fastLoading=req.body.fastLoading===true;
   if (!title || title.length > 80) return res.status(400).json({ error: "Script name must be 1–80 characters." });
   if (content.length > 500000) return res.status(413).json({ error: "Script is too large (500 KB maximum)." });
   const client=await pool.connect();
   try {
     await client.query("BEGIN");
     const r=await client.query(
-      "UPDATE scripts SET title=$1,content=$2,version=version+1,updated_at=NOW() WHERE id=$3 AND project_id=$4 RETURNING id,title,content,version,created_at,updated_at",
+      "UPDATE scripts SET title=$1,content=$2,version=version+1,updated_at=NOW(),obfuscation_level=COALESCE($5,obfuscation_level),script_access_mode=$6,fast_loading=$7 WHERE id=$3 AND project_id=$4 RETURNING id,title,content,version,created_at,updated_at",
       [title,content,req.params.id,req.project.id]
     );
     if(!r.rowCount){await client.query("ROLLBACK");return res.status(404).json({error:"Script not found."});}
