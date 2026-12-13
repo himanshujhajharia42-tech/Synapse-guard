@@ -150,9 +150,60 @@ async function initDb() {
     ALTER TABLE license_keys ADD COLUMN IF NOT EXISTS hwid_reset_limit INTEGER NOT NULL DEFAULT 1;
     ALTER TABLE license_keys ADD COLUMN IF NOT EXISTS bound_at TIMESTAMPTZ;
     ALTER TABLE license_keys ADD COLUMN IF NOT EXISTS last_validated_at TIMESTAMPTZ;
+    CREATE TABLE IF NOT EXISTS project_team_members (
+      id BIGSERIAL PRIMARY KEY, project_id UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      discord_id TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'viewer' CHECK (role IN ('admin','developer','viewer')),
+      invited_by TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE(project_id,discord_id)
+    );
+    CREATE TABLE IF NOT EXISTS project_api_tokens (
+      id BIGSERIAL PRIMARY KEY, project_id UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      name TEXT NOT NULL, token_hash TEXT UNIQUE NOT NULL, scopes TEXT[] NOT NULL DEFAULT ARRAY['read']::TEXT[],
+      created_by TEXT NOT NULL, last_used_at TIMESTAMPTZ, revoked_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS project_vault_items (
+      id BIGSERIAL PRIMARY KEY, project_id UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      name TEXT NOT NULL, ciphertext TEXT NOT NULL, iv TEXT NOT NULL, auth_tag TEXT NOT NULL,
+      created_by TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE(project_id,name)
+    );
+    CREATE TABLE IF NOT EXISTS account_preferences (
+      discord_id TEXT PRIMARY KEY, display_name TEXT, timezone TEXT NOT NULL DEFAULT 'Asia/Kolkata',
+      email_notifications BOOLEAN NOT NULL DEFAULT TRUE, compact_mode BOOLEAN NOT NULL DEFAULT FALSE,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
   `);
 }
 
+function requireOwner(req,res,next) {
+  if(req.project?.role!=="owner") return res.status(403).json({error:"Only the workspace owner can do this."});
+  if(req.projectTokenId) return res.status(403).json({error:"Scoped API tokens cannot manage workspace administration."});
+  next();
+}
+function requireScope(scope) {
+  return (req,res,next) => {
+    if(!req.projectTokenId) return next();
+    const scopes=req.projectTokenScopes||[];
+    if(!scopes.includes(scope) && !scopes.includes("all")) return res.status(403).json({error:"This API token does not have the required scope: "+scope});
+    next();
+  };
+}
+function vaultCipherKey() {
+  const secret=clean(process.env.SESSION_SECRET);
+  if(!secret) throw new Error("SESSION_SECRET is required for encrypted vault storage.");
+  return crypto.createHash("sha256").update("synapse-vault-v1:"+secret).digest();
+}
+function encryptVault(value) {
+  const iv=crypto.randomBytes(12),cipher=crypto.createCipheriv("aes-256-gcm",vaultCipherKey(),iv);
+  const ciphertext=Buffer.concat([cipher.update(String(value),"utf8"),cipher.final()]);
+  return {ciphertext:ciphertext.toString("base64"),iv:iv.toString("base64"),auth_tag:cipher.getAuthTag().toString("base64")};
+}
+function decryptVault(row) {
+  const decipher=crypto.createDecipheriv("aes-256-gcm",vaultCipherKey(),Buffer.from(row.iv,"base64"));
+  decipher.setAuthTag(Buffer.from(row.auth_tag,"base64"));
+  return Buffer.concat([decipher.update(Buffer.from(row.ciphertext,"base64")),decipher.final()]).toString("utf8");
+}
 function ready(req, res, next) {
   if (!schemaReady) schemaReady = initDb();
   schemaReady.then(() => next()).catch(err => {
@@ -168,9 +219,12 @@ async function authenticate(req, res, next) {
     const session=readSession(req);
     if(!session) return res.status(401).json({error:"Sign in with Discord or your project API key."});
     try {
-      const owned=await pool.query("SELECT id,name,created_at,access_count,access_mode,hwid_lock,runtime_type FROM projects WHERE id=$1 AND owner_discord_id=$2",[session.projectId,session.discordId]);
-      if(!owned.rowCount) return res.status(401).json({error:"This Discord account has no linked workspace. Please sign in again."});
-      req.project=owned.rows[0]; return next();
+      const owned=await pool.query(`SELECT p.id,p.name,p.created_at,p.access_count,p.access_mode,p.hwid_lock,p.runtime_type,
+        CASE WHEN p.owner_discord_id=$2 THEN 'owner' ELSE tm.role END AS member_role
+        FROM projects p LEFT JOIN project_team_members tm ON tm.project_id=p.id AND tm.discord_id=$2
+        WHERE p.id=$1 AND (p.owner_discord_id=$2 OR tm.discord_id=$2)`,[session.projectId,session.discordId]);
+      if(!owned.rowCount) return res.status(401).json({error:"This Discord account has no access to the selected workspace."});
+      req.project=owned.rows[0]; req.project.role=owned.rows[0].member_role; req.actorDiscordId=session.discordId; return next();
     } catch(e) { console.error(e); return res.status(500).json({error:"Could not verify Discord session."}); }
   }
   if (raw.length > 160) return res.status(401).json({ error: "Enter a valid project API key." });
@@ -179,14 +233,21 @@ async function authenticate(req, res, next) {
   const record = attempts.get(ip);
   if (record && record.until > now && record.count >= 30) return res.status(429).json({ error: "Too many attempts. Try again later." });
   try {
-    const result = await pool.query("SELECT id,name,created_at,access_count,access_mode,hwid_lock,runtime_type FROM projects WHERE key_hash=$1", [hashKey(raw)]);
+    let result = await pool.query("SELECT id,name,created_at,access_count,access_mode,hwid_lock,runtime_type FROM projects WHERE key_hash=$1", [hashKey(raw)]);
+    if (!result.rowCount && raw.startsWith("sgt_")) {
+      const token=await pool.query("SELECT id,project_id,scopes FROM project_api_tokens WHERE token_hash=$1 AND revoked_at IS NULL",[hashKey(raw)]);
+      if(token.rowCount){
+        result=await pool.query("SELECT id,name,created_at,access_count,access_mode,hwid_lock,runtime_type FROM projects WHERE id=$1",[token.rows[0].project_id]);
+        if(result.rowCount){req.projectTokenId=token.rows[0].id;req.projectTokenScopes=token.rows[0].scopes;await pool.query("UPDATE project_api_tokens SET last_used_at=NOW() WHERE id=$1",[token.rows[0].id]);}
+      }
+    }
     if (!result.rowCount) {
       const r = attempts.get(ip) || { count: 0, until: now + 60000 };
       if (r.until < now) { r.count = 0; r.until = now + 60000; }
       r.count++; attempts.set(ip, r);
       return res.status(401).json({ error: "That API key is not valid." });
     }
-    attempts.delete(ip); req.project = result.rows[0];
+    attempts.delete(ip); req.project = result.rows[0]; req.project.role="owner"; req.actorDiscordId="api-key";
     await pool.query("UPDATE projects SET access_count=access_count+1 WHERE id=$1", [req.project.id]);
     await pool.query("INSERT INTO events(project_id,event_type) VALUES($1,'dashboard_access')", [req.project.id]);
     next();
@@ -330,6 +391,82 @@ app.get("/api/me", ready, authenticate, async (req,res) => {
   if(!session)return res.json({project:req.project,account:null});
   const r=await pool.query("SELECT discord_id,email,username,global_name,avatar,banner FROM discord_accounts WHERE discord_id=$1",[session.discordId]);
   res.json({project:req.project,account:r.rows[0]||null});
+});
+
+// Workspace team, scoped API tokens, encrypted source vault and account preferences.
+app.get("/api/team",ready,authenticate,async(req,res)=>{
+  const r=await pool.query(`SELECT tm.id,tm.discord_id,tm.role,tm.created_at,da.username,da.global_name,da.avatar
+    FROM project_team_members tm LEFT JOIN discord_accounts da ON da.discord_id=tm.discord_id
+    WHERE tm.project_id=$1 ORDER BY tm.created_at ASC`,[req.project.id]);
+  res.json({owner:req.project.owner_discord_id||null,role:req.project.role,members:r.rows});
+});
+app.post("/api/team",ready,authenticate,requireOwner,async(req,res)=>{
+  const discordId=clean(req.body.discordId),role=clean(req.body.role||"viewer");
+  if(!/^\d{17,20}$/.test(discordId))return res.status(400).json({error:"Enter a valid Discord user ID."});
+  if(!["admin","developer","viewer"].includes(role))return res.status(400).json({error:"Choose admin, developer or viewer."});
+  if(discordId===req.project.owner_discord_id)return res.status(400).json({error:"The owner already has full access."});
+  try{const r=await pool.query("INSERT INTO project_team_members(project_id,discord_id,role,invited_by) VALUES($1,$2,$3,$4) ON CONFLICT(project_id,discord_id) DO UPDATE SET role=EXCLUDED.role RETURNING id,discord_id,role,created_at",[req.project.id,discordId,role,req.actorDiscordId]);await pool.query("INSERT INTO events(project_id,event_type) VALUES($1,'team_member_added')",[req.project.id]);res.status(201).json({member:r.rows[0]});}
+  catch(e){console.error(e);res.status(500).json({error:"Could not add team member."});}
+});
+app.patch("/api/team/:id",ready,authenticate,requireOwner,async(req,res)=>{
+  const role=clean(req.body.role);if(!["admin","developer","viewer"].includes(role))return res.status(400).json({error:"Invalid team role."});
+  const r=await pool.query("UPDATE project_team_members SET role=$1 WHERE id=$2 AND project_id=$3 RETURNING id,discord_id,role",[role,req.params.id,req.project.id]);
+  if(!r.rowCount)return res.status(404).json({error:"Team member not found."});res.json({member:r.rows[0]});
+});
+app.delete("/api/team/:id",ready,authenticate,requireOwner,async(req,res)=>{
+  const r=await pool.query("DELETE FROM project_team_members WHERE id=$1 AND project_id=$2",[req.params.id,req.project.id]);res.json({ok:true,removed:r.rowCount});
+});
+app.get("/api/tokens",ready,authenticate,requireOwner,async(req,res)=>{
+  const r=await pool.query("SELECT id,name,scopes,created_at,last_used_at,revoked_at FROM project_api_tokens WHERE project_id=$1 ORDER BY created_at DESC",[req.project.id]);res.json({tokens:r.rows});
+});
+app.post("/api/tokens",ready,authenticate,requireOwner,async(req,res)=>{
+  const name=clean(req.body.name),allowed=["read","scripts","licenses","access","settings"];
+  const scopes=Array.isArray(req.body.scopes)?[...new Set(req.body.scopes.filter(x=>allowed.includes(x)))]:["read"];
+  if(name.length<2||name.length>50)return res.status(400).json({error:"Token name must be 2–50 characters."});
+  if(!scopes.length)return res.status(400).json({error:"Select at least one valid scope."});
+  const token="sgt_"+crypto.randomBytes(32).toString("base64url");
+  const r=await pool.query("INSERT INTO project_api_tokens(project_id,name,token_hash,scopes,created_by) VALUES($1,$2,$3,$4,$5) RETURNING id,name,scopes,created_at",[req.project.id,name,hashKey(token),scopes,req.actorDiscordId]);
+  res.status(201).json({token,record:r.rows[0],message:"Copy this token now. It cannot be shown again."});
+});
+app.delete("/api/tokens/:id",ready,authenticate,requireOwner,async(req,res)=>{
+  const r=await pool.query("UPDATE project_api_tokens SET revoked_at=NOW() WHERE id=$1 AND project_id=$2 AND revoked_at IS NULL",[req.params.id,req.project.id]);res.json({ok:true,revoked:r.rowCount});
+});
+app.get("/api/vault",ready,authenticate,async(req,res)=>{
+  const r=await pool.query("SELECT id,name,updated_at FROM project_vault_items WHERE project_id=$1 ORDER BY updated_at DESC",[req.project.id]);res.json({items:r.rows});
+});
+app.post("/api/vault",ready,authenticate,async(req,res)=>{
+  if(!["owner","admin","developer"].includes(req.project.role))return res.status(403).json({error:"Your team role cannot edit the source vault."});
+  const name=clean(req.body.name),content=String(req.body.content||"");
+  if(name.length<1||name.length>80||content.length>500000)return res.status(400).json({error:"Vault item name or content is invalid (500 KB maximum)."});
+  try{const enc=encryptVault(content);const r=await pool.query(`INSERT INTO project_vault_items(project_id,name,ciphertext,iv,auth_tag,created_by)
+    VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(project_id,name) DO UPDATE SET ciphertext=EXCLUDED.ciphertext,iv=EXCLUDED.iv,auth_tag=EXCLUDED.auth_tag,created_by=EXCLUDED.created_by,updated_at=NOW()
+    RETURNING id,name,updated_at`,[req.project.id,name,enc.ciphertext,enc.iv,enc.auth_tag,req.actorDiscordId]);res.status(201).json({item:r.rows[0]});}
+  catch(e){console.error(e);res.status(500).json({error:"Could not encrypt and save vault item."});}
+});
+app.get("/api/vault/:id",ready,authenticate,async(req,res)=>{
+  const r=await pool.query("SELECT id,name,ciphertext,iv,auth_tag,updated_at FROM project_vault_items WHERE id=$1 AND project_id=$2",[req.params.id,req.project.id]);
+  if(!r.rowCount)return res.status(404).json({error:"Vault item not found."});
+  try{res.json({item:{id:r.rows[0].id,name:r.rows[0].name,content:decryptVault(r.rows[0]),updated_at:r.rows[0].updated_at}});}
+  catch(e){console.error("Vault decrypt failed:",e.message);res.status(500).json({error:"Vault item could not be decrypted. Check the existing SESSION_SECRET."});}
+});
+app.delete("/api/vault/:id",ready,authenticate,async(req,res)=>{
+  if(!["owner","admin","developer"].includes(req.project.role))return res.status(403).json({error:"Your team role cannot edit the source vault."});
+  const r=await pool.query("DELETE FROM project_vault_items WHERE id=$1 AND project_id=$2",[req.params.id,req.project.id]);res.json({ok:true,removed:r.rowCount});
+});
+app.get("/api/preferences",ready,authenticate,async(req,res)=>{
+  if(!req.actorDiscordId||req.actorDiscordId==="api-key")return res.status(401).json({error:"Discord sign-in is required."});
+  const r=await pool.query("SELECT display_name,timezone,email_notifications,compact_mode FROM account_preferences WHERE discord_id=$1",[req.actorDiscordId]);
+  res.json({preferences:r.rows[0]||{display_name:"",timezone:"Asia/Kolkata",email_notifications:true,compact_mode:false}});
+});
+app.patch("/api/preferences",ready,authenticate,async(req,res)=>{
+  if(!req.actorDiscordId||req.actorDiscordId==="api-key")return res.status(401).json({error:"Discord sign-in is required."});
+  const displayName=clean(req.body.display_name).slice(0,50),timezone=clean(req.body.timezone||"Asia/Kolkata").slice(0,64);
+  try{new Intl.DateTimeFormat("en-US",{timeZone:timezone});}catch{return res.status(400).json({error:"Enter a valid IANA timezone."});}
+  const email=typeof req.body.email_notifications==="boolean"?req.body.email_notifications:true,compact=typeof req.body.compact_mode==="boolean"?req.body.compact_mode:false;
+  const r=await pool.query(`INSERT INTO account_preferences(discord_id,display_name,timezone,email_notifications,compact_mode)
+    VALUES($1,$2,$3,$4,$5) ON CONFLICT(discord_id) DO UPDATE SET display_name=EXCLUDED.display_name,timezone=EXCLUDED.timezone,email_notifications=EXCLUDED.email_notifications,compact_mode=EXCLUDED.compact_mode,updated_at=NOW()
+    RETURNING display_name,timezone,email_notifications,compact_mode`,[req.actorDiscordId,displayName,timezone,email,compact]);
+  res.json({preferences:r.rows[0]});
 });
 
 app.get("/api/discord/guild-status", ready, authenticate, async (req,res) => {
