@@ -755,7 +755,7 @@ app.post("/api/scripts", ready, authenticate, async (req, res) => {
 
 app.patch("/api/scripts/:id", ready, authenticate, async (req, res) => {
   const title = clean(req.body.title), content = String(req.body.content || "");
-  const level=["Weak","Medium","Strong"].includes(req.body.preset)?req.body.preset:null, accessMode=req.body.accessMode==="keyless"?"key":"key", fastLoading=req.body.fastLoading===true;
+  const level=["Weak","Medium","Strong"].includes(req.body.preset)?req.body.preset:null, accessMode=req.body.accessMode==="keyless"?"keyless":"key", fastLoading=req.body.fastLoading===true;
   if (!title || title.length > 80) return res.status(400).json({ error: "Script name must be 1–80 characters." });
   if (content.length > 500000) return res.status(413).json({ error: "Script is too large (500 KB maximum)." });
   const client=await pool.connect();
