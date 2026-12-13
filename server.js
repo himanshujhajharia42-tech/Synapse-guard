@@ -256,7 +256,8 @@ async function authenticate(req, res, next) {
     if(req.projectTokenId){
       const path=req.path||"",method=req.method;
       let required="read";
-      if(path.startsWith("/api/scripts")||path.startsWith("/api/vault")) required="scripts";
+      if(path.startsWith("/api/vault")) required="vault";
+      else if(path.startsWith("/api/scripts")) required="scripts";
       else if(path.startsWith("/api/keys")) required="licenses";
       else if(path.startsWith("/api/team")) required="settings";
       else if(path.startsWith("/api/whitelist")||path.startsWith("/api/blacklist")) required="access";
@@ -454,6 +455,7 @@ app.delete("/api/tokens/:id",ready,authenticate,requireOwner,async(req,res)=>{
   const r=await pool.query("UPDATE project_api_tokens SET revoked_at=NOW() WHERE id=$1 AND project_id=$2 AND revoked_at IS NULL",[req.params.id,req.project.id]);res.json({ok:true,revoked:r.rowCount});
 });
 app.get("/api/vault",ready,authenticate,async(req,res)=>{
+  if(!["owner","admin","developer"].includes(req.project.role) || req.projectTokenId) return res.status(403).json({error:"Your role cannot access the encrypted source vault."});
   const r=await pool.query("SELECT id,name,updated_at FROM project_vault_items WHERE project_id=$1 ORDER BY updated_at DESC",[req.project.id]);res.json({items:r.rows});
 });
 app.post("/api/vault",ready,authenticate,async(req,res)=>{
@@ -466,6 +468,7 @@ app.post("/api/vault",ready,authenticate,async(req,res)=>{
   catch(e){console.error(e);res.status(500).json({error:"Could not encrypt and save vault item."});}
 });
 app.get("/api/vault/:id",ready,authenticate,async(req,res)=>{
+  if(!["owner","admin","developer"].includes(req.project.role) || req.projectTokenId) return res.status(403).json({error:"Your role cannot access the encrypted source vault."});
   const r=await pool.query("SELECT id,name,ciphertext,iv,auth_tag,updated_at FROM project_vault_items WHERE id=$1 AND project_id=$2",[req.params.id,req.project.id]);
   if(!r.rowCount)return res.status(404).json({error:"Vault item not found."});
   try{res.json({item:{id:r.rows[0].id,name:r.rows[0].name,content:decryptVault(r.rows[0]),updated_at:r.rows[0].updated_at}});}
