@@ -261,9 +261,8 @@ async function authenticate(req, res, next) {
       else if(path.startsWith("/api/whitelist")||path.startsWith("/api/blacklist")) required="access";
       else if(path.startsWith("/api/project")) required="settings";
       const scopes=req.projectTokenScopes||[];
-      if(method!=="GET" || (!scopes.includes(required) && !scopes.includes("all"))) {
-        if(!(method==="GET"&&scopes.includes(required))&&!scopes.includes("all")) return res.status(403).json({error:"This API token does not have the required scope: "+required});
-      }
+      const permitted=scopes.includes("all") || (method==="GET" && (scopes.includes("read") || scopes.includes(required))) || (method!=="GET" && scopes.includes(required));
+      if(!permitted) return res.status(403).json({error:"This API token does not have the required scope: "+required});
     }
     next();
   } catch (e) { console.error(e); res.status(500).json({ error: "Could not verify project key." }); }
