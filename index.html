@@ -350,6 +350,8 @@ window.enterProject = async function enterProject(key){
   dashboardData=await api("/api/dashboard");
   const account=me.account;
   isDiscordAccount=!!account;
+  const projectSwitcher=$("sidebarProjectSelect");
+  if(projectSwitcher){projectSwitcher.innerHTML='<option value="'+esc(dashboardData.project.id)+'">'+esc(dashboardData.project.name)+'</option>';projectSwitcher.disabled=!isDiscordAccount;}
   const avatarUrl=account?.avatar?'https://cdn.discordapp.com/avatars/'+encodeURIComponent(account.discord_id)+'/'+encodeURIComponent(account.avatar)+(account.avatar.startsWith("a_")?".gif":".png")+'?size=64':'https://cdn.discordapp.com/embed/avatars/0.png';
   const bannerUrl=account?.banner?'https://cdn.discordapp.com/banners/'+encodeURIComponent(account.discord_id)+'/'+encodeURIComponent(account.banner)+(account.banner.startsWith("a_")?".gif":".png")+'?size=256':'';
   $("accountBadge").innerHTML=account?'<div class="accountProfile" '+(bannerUrl?'style="background-image:linear-gradient(90deg,#07131dcc,#07131d88),url('+bannerUrl+')"':'')+'><img alt="" src="'+avatarUrl+'"><span>'+esc(account.global_name||account.username)+'<small>'+esc(account.email)+'</small></span></div>':'<span>API KEY ACCESS</span>';
