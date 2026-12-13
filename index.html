@@ -313,6 +313,7 @@ body{background:radial-gradient(ellipse at 48% -22%,#39205a 0,transparent 43%),r
         <button class="nav" data-page="keys"><span class="navIcon">⌑</span><span>My Keys</span></button>
         <button class="nav" data-page="team"><span class="navIcon">♧</span><span>Team</span></button>
         <button class="nav" data-page="vault"><span class="navIcon">▣</span><span>Source Vault</span></button>
+        <button class="nav" data-page="backup"><span class="navIcon">⇩</span><span>Backup</span></button>
         <button class="nav" data-page="whitelist"><span class="navIcon">✓</span><span>Whitelist</span></button>
         <button class="nav" data-page="blacklist"><span class="navIcon">⊘</span><span>Blacklist</span></button>
         <div class="sideTitle">CONNECT</div>
@@ -452,6 +453,10 @@ function renderPage(){
     pageHead("Source Vault","WORKSPACE / ENCRYPTED STORAGE");
     html='<div class="panel"><div class="eyebrow">ENCRYPTED AT REST</div><h3>Private source vault</h3><p class="muted">Vault entries are encrypted on the server with AES-256-GCM before being stored in PostgreSQL. The existing SESSION_SECRET is used to derive the encryption key. Keep that secret stable or existing vault entries cannot be decrypted.</p><div class="row"><input class="control" id="vaultName" maxlength="80" placeholder="Source file name"><button class="primary" onclick="saveVaultItem()">SAVE ENCRYPTED SOURCE</button></div><textarea class="editor" id="vaultContent" spellcheck="false" placeholder="Paste source you want to keep in the private vault…"></textarea><div class="toast" id="vaultToast"></div></div><div class="panel"><div class="panelHead"><h3>Vault items</h3><button class="smallbtn" onclick="loadVault()">REFRESH</button></div><div id="vaultList" class="empty">Loading vault…</div></div>';
   }
+  if(currentPage==="backup"){
+    pageHead("Backup & Export","WORKSPACE / PRIVATE ARCHIVE");
+    html='<div class="panel"><div class="eyebrow">PIN-PROTECTED ARCHIVE</div><h3>Export your workspace</h3><p class="muted">Create an encrypted backup containing your project settings, source scripts, license records, allowlist, blacklist and decrypted vault entries. Encryption happens in your browser using AES-GCM with a PIN-derived key. The PIN is never sent to the server. Keep the PIN safe; it cannot be recovered.</p><label class="field">BACKUP PIN<input class="control" id="backupPin" type="password" minlength="10" maxlength="128" placeholder="Use a strong private PIN or passphrase"></label><label class="field">CONFIRM BACKUP PIN<input class="control" id="backupPinConfirm" type="password" minlength="10" maxlength="128" placeholder="Enter it again"></label><button class="primary" onclick="exportEncryptedBackup()">CREATE ENCRYPTED BACKUP</button><div class="toast" id="backupToast"></div></div><div class="panel"><h3>Important</h3><p class="muted">Store the downloaded archive and PIN separately. This export is a recovery copy, not a live sync. Restoring an archive is not enabled yet, and project API keys are not included because the database stores only their hashes.</p></div>';
+  }
   if(currentPage==="preferences"){
     pageHead("Profile & Settings","ACCOUNT / PERSONAL PREFERENCES");
     html='<div class="panel"><div class="eyebrow">ACCOUNT PREFERENCES</div><h3>Personalize your workspace</h3><label class="field">DISPLAY NAME<input class="control" id="prefDisplayName" maxlength="50" placeholder="Display name"></label><label class="field">TIME ZONE<input class="control" id="prefTimezone" maxlength="64" value="Asia/Kolkata" placeholder="Asia/Kolkata"></label><label class="checkLine"><input type="checkbox" id="prefEmail" checked> Email notifications preference</label><label class="checkLine"><input type="checkbox" id="prefCompact"> Compact workspace layout</label><button class="primary" onclick="savePreferences()">SAVE PREFERENCES</button><div class="toast" id="prefToast"></div></div><div class="panel"><h3>Security reminders</h3><p class="muted">Your Discord sign-in remains unchanged. Never share your project API key, scoped tokens, bot token or database credentials. Use scoped tokens for integrations instead of your full project key.</p></div>';
@@ -490,6 +495,27 @@ async function loadVault(){const host=$("vaultList");if(!host)return;try{const r
 async function saveVaultItem(){try{const name=$("vaultName").value.trim(),content=$("vaultContent").value;await api("/api/vault",{method:"POST",body:JSON.stringify({name,content})});$("vaultToast").textContent="Encrypted source saved.";await loadVault()}catch(e){$("vaultToast").textContent=e.message}}
 async function openVaultItem(id){try{const r=await api("/api/vault/"+id);$("vaultName").value=r.item.name;$("vaultContent").value=r.item.content;$("vaultToast").textContent="Vault item decrypted for this session."}catch(e){$("vaultToast").textContent=e.message}}
 async function deleteVaultItem(id){if(!confirm("Delete this encrypted vault entry?"))return;try{await api("/api/vault/"+id,{method:"DELETE"});await loadVault()}catch(e){$("vaultToast").textContent=e.message}}
+function bytesToB64(bytes){let binary="";for(let i=0;i<bytes.length;i++)binary+=String.fromCharCode(bytes[i]);return btoa(binary)}
+async function exportEncryptedBackup(){
+  const toast=$("backupToast"),pin=$("backupPin").value,confirmPin=$("backupPinConfirm").value;
+  try{
+    if(pin.length<10)throw new Error("Use a PIN or passphrase with at least 10 characters.");
+    if(pin!==confirmPin)throw new Error("The PIN entries do not match.");
+    if(!window.crypto?.subtle)throw new Error("Secure browser encryption is unavailable on this device.");
+    toast.textContent="Collecting workspace records…";
+    const vaultList=await api("/api/vault"),vault=[];
+    for(const item of (vaultList.items||[])){const r=await api("/api/vault/"+item.id);vault.push(r.item)}
+    const payload={format:"synapse-workspace-backup-v1",created_at:new Date().toISOString(),project:dashboardData.project,scripts:dashboardData.scripts||[],licenses:dashboardData.keys||[],whitelist:dashboardData.whitelist||[],blacklist:dashboardData.blacklist||[],vault};
+    const salt=window.crypto.getRandomValues(new Uint8Array(16)),iv=window.crypto.getRandomValues(new Uint8Array(12));
+    const material=await window.crypto.subtle.importKey("raw",new TextEncoder().encode(pin),"PBKDF2",false,["deriveKey"]);
+    const key=await window.crypto.subtle.deriveKey({name:"PBKDF2",salt,iterations:310000,hash:"SHA-256"},material,{name:"AES-GCM",length:256},false,["encrypt"]);
+    const encrypted=await window.crypto.subtle.encrypt({name:"AES-GCM",iv},key,new TextEncoder().encode(JSON.stringify(payload)));
+    const envelope={format:"synapse-encrypted-backup-v1",kdf:"PBKDF2-SHA256",iterations:310000,cipher:"AES-256-GCM",salt:bytesToB64(salt),iv:bytesToB64(iv),data:bytesToB64(new Uint8Array(encrypted))};
+    const blob=new Blob([JSON.stringify(envelope,null,2)],{type:"application/octet-stream"}),url=URL.createObjectURL(blob),a=document.createElement("a");
+    a.href=url;a.download="synapse-workspace-"+new Date().toISOString().slice(0,10)+".synapse-backup";a.click();URL.revokeObjectURL(url);
+    toast.textContent="Encrypted backup created. Keep the file and PIN in separate safe places.";
+  }catch(e){toast.textContent=e.message}
+}
 async function loadPreferences(){try{const r=await api("/api/preferences"),p=r.preferences;$("prefDisplayName").value=p.display_name||"";$("prefTimezone").value=p.timezone||"Asia/Kolkata";$("prefEmail").checked=!!p.email_notifications;$("prefCompact").checked=!!p.compact_mode}catch(e){$("prefToast").textContent=e.message}}
 async function savePreferences(){try{const preferences={display_name:$("prefDisplayName").value.trim(),timezone:$("prefTimezone").value.trim(),email_notifications:$("prefEmail").checked,compact_mode:$("prefCompact").checked};await api("/api/preferences",{method:"PATCH",body:JSON.stringify(preferences)});$("prefToast").textContent="Preferences saved."}catch(e){$("prefToast").textContent=e.message}}
 
